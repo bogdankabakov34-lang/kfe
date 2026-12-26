@@ -9,7 +9,8 @@
     "smoke": "node scripts/smoke.js",
     "backup": "node scripts/backup.js",
     "launch": "node scripts/launch.js",
-    "demo": "node scripts/demo-seed.js"
+    "demo": "node scripts/demo-seed.js",
+    "users": "node scripts/users.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

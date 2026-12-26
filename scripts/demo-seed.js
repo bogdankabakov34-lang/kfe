@@ -9,6 +9,14 @@
 //  настоящие HTTP-сценарии проходят целиком.
 // ============================================================================
 
+// На боевом сервере демо-аккаунты с общеизвестным паролем — это дыра.
+if (process.env.NODE_ENV === 'production' && !process.argv.includes('--force')) {
+    console.error('Стоп: NODE_ENV=production. Скрипт создаёт демо-аккаунты с паролем demo1234.');
+    console.error('Для боевого сервера зарегистрируйте свой аккаунт через сайт (первый станет владельцем).');
+    console.error('Если демо всё же нужно осознанно: добавьте флаг --force');
+    process.exit(1);
+}
+
 const BASE = (process.argv[2] || process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 function makeClient() {
