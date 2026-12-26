@@ -120,8 +120,10 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
         document.getElementById('feedView').style.display = tab === 'feed' ? 'block' : 'none';
         document.getElementById('communitiesView').style.display = tab === 'communities' ? 'block' : 'none';
         document.getElementById('messagesView').style.display = tab === 'messages' ? 'block' : 'none';
+        document.getElementById('moneyView').style.display = tab === 'money' ? 'block' : 'none';
         if (tab === 'communities') { loadCommunities(); selectedCommunityView.style.display = 'none'; }
         if (tab === 'messages') loadDialogs();
+        if (tab === 'money' && window.KablanMoney) window.KablanMoney.load();
     });
 });
 
@@ -194,6 +196,12 @@ async function loadApp() {
     await loadQuickDialogs();
     await loadQuickCommunities();
     await loadTrending();
+    if (window.KablanMoney) await window.KablanMoney.init();
+    renderTagFilter();
+    await Promise.all([loadPresence(), loadTrends(), loadAchievements(), refreshNotifications()]);
+    // Лёгкий опрос: онлайн и тренды — раз в 30 секунд, уведомления — раз в 25.
+    setInterval(() => { loadPresence(); loadTrends(); }, 30000);
+    setInterval(refreshNotifications, 25000);
     document.querySelector('.tab-btn[data-tab="feed"]').click();
 }
 
@@ -266,46 +274,125 @@ if (attachMediaBtn && postMediaInput) {
 }
 
 // --- Лента постов ---
+let currentTag = null;
+const REACTION_EMOJIS = ['❤️', '🔥', '😂', '😮', '👏', '💡'];
+
+// SQLite отдаёт время в UTC без суффикса — приводим к корректному формату
+// и показываем по-человечески: «5 мин назад», «2 дн назад».
+function formatDate(value) {
+    if (!value) return '';
+    const raw = String(value);
+    const iso = raw.replace(' ', 'T') + (raw.includes('Z') ? '' : 'Z');
+    const date = new Date(iso);
+    if (isNaN(date.getTime())) return raw;
+    const diff = Math.floor((Date.now() - date.getTime()) / 1000);
+    if (diff < 60) return 'только что';
+    if (diff < 3600) return `${Math.floor(diff / 60)} мин назад`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} ч назад`;
+    if (diff < 604800) return `${Math.floor(diff / 86400)} дн назад`;
+    return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+}
+
+// Лёгкое форматирование: **жирный**, *курсив*, `код`, ссылки и #хештеги.
+// Сначала экранируем HTML, только потом добавляем разметку — XSS не проскочит.
+function renderContent(text) {
+    let html = escapeHtml(text || '');
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    html = html.replace(/(https?:\/\/[^\s<]+)/g,
+        '<a class="content-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    html = html.replace(/#([\p{L}\p{N}_]{2,30})/gu,
+        (m, tag) => `<span class="tag-chip" data-tag="${tag.toLowerCase()}">#${tag}</span>`);
+    return html;
+}
+
+// Содержимое панели реакций: чипы уже поставленных реакций + кнопка «добавить».
+function reactionBarInner(post) {
+    const mine = post.my_reaction || null;
+    const chips = (post.reactions || []).map(r => `
+        <button class="reaction-chip ${r.emoji === mine ? 'active' : ''}"
+                data-post="${post.id}" data-emoji="${r.emoji}">
+            <span class="emoji">${r.emoji}</span><span>${r.count}</span>
+        </button>`).join('');
+    return `${chips}
+        <button class="reaction-add" data-post="${post.id}" title="Добавить реакцию">
+            <i class="fas fa-plus"></i>
+        </button>`;
+}
+
+// Скелетоны, пока лента грузится — вместо пустого экрана.
+function skeletonFeed() {
+    postsList.innerHTML = Array.from({ length: 3 }).map(() => `
+        <div class="card skeleton-card">
+            <div class="skeleton-row">
+                <div class="skeleton skeleton-avatar"></div>
+                <div style="flex:1">
+                    <div class="skeleton skeleton-line w40"></div>
+                    <div class="skeleton skeleton-line w70" style="height:8px"></div>
+                </div>
+            </div>
+            <div class="skeleton skeleton-line" style="margin-top:16px"></div>
+            <div class="skeleton skeleton-line w70"></div>
+        </div>`).join('');
+}
+
 async function loadFeed() {
-    const res = await fetch('/api/posts');
+    if (!postsList.children.length) skeletonFeed();
+    const url = currentTag ? `/api/posts?tag=${encodeURIComponent(currentTag)}` : '/api/posts';
+    const res = await fetch(url);
     const posts = await res.json();
     postsList.innerHTML = '';
+
+    if (!Array.isArray(posts) || !posts.length) {
+        postsList.innerHTML = `<div class="card empty-state">
+            <span class="emoji">🌱</span>
+            ${currentTag ? `По хештегу #${escapeHtml(currentTag)} пока пусто.` : 'Постов пока нет — напишите первый.'}
+        </div>`;
+        if (window.KablanMoney) window.KablanMoney.insertFeedAd(postsList);
+        return;
+    }
+
     for (const post of posts) {
         const postDiv = document.createElement('div');
         postDiv.className = 'card post-card';
-        const date = new Date(post.created_at).toLocaleString();
-        const likeClass = post.liked_by_me ? 'liked' : '';
-        const likeIcon = post.liked_by_me ? 'fas fa-heart' : 'far fa-heart';
         const isAuthor = post.user_id === currentUser.id;
         let mediaHtml = '';
         if (post.media) {
             if (post.media.startsWith('data:image')) {
-                mediaHtml = `<div class="post-media"><img src="${post.media}" style="max-width:100%; border-radius:12px; margin-top:8px;"></div>`;
+                mediaHtml = `<div class="post-media"><img src="${post.media}" alt=""></div>`;
             } else if (post.media.startsWith('data:video')) {
-                mediaHtml = `<div class="post-media"><video src="${post.media}" controls style="max-width:100%; border-radius:12px; margin-top:8px;"></video></div>`;
+                mediaHtml = `<div class="post-media"><video src="${post.media}" controls></video></div>`;
             }
         }
         postDiv.innerHTML = `
             <div class="post-header">
-                <img class="post-avatar" src="${post.avatar || '/default-avatar.png'}">
+                <span class="avatar-wrap">
+                    <img class="post-avatar" src="${post.avatar || '/default-avatar.png'}">
+                    ${post.author_online ? '<span class="avatar-dot" title="Сейчас онлайн"></span>' : ''}
+                </span>
                 <div>
-                    <div class="post-author">${escapeHtml(post.fullname)} (@${escapeHtml(post.username)})</div>
-                    <div class="post-time">${date}</div>
+                    <div class="post-author">${escapeHtml(post.fullname)} (@${escapeHtml(post.username)})
+                        ${post.author_is_pro ? '<span class="mon-pro-badge">PRO</span>' : ''}</div>
+                    <div class="post-time">${formatDate(post.created_at)}</div>
                 </div>
                 ${isAuthor ? `<div style="margin-left:auto;">
                     <button class="edit-post-btn" data-id="${post.id}" data-content="${escapeHtml(post.content)}" data-media="${post.media || ''}"><i class="fas fa-edit"></i></button>
                     <button class="delete-post-btn" data-id="${post.id}"><i class="fas fa-trash"></i></button>
                 </div>` : ''}
             </div>
-            <div class="post-content" id="post-content-${post.id}">${escapeHtml(post.content)}</div>
+            <div class="post-content" id="post-content-${post.id}">${renderContent(post.content)}</div>
             ${mediaHtml}
             <div class="post-actions">
-                <button class="action-btn like-btn" data-id="${post.id}">
-                    <i class="${likeIcon}"></i> <span class="like-count">${post.likes_count}</span>
-                </button>
+                <div class="reaction-bar" data-post-id="${post.id}">${reactionBarInner(post)}</div>
                 <button class="action-btn comment-toggle" data-id="${post.id}">
                     <i class="far fa-comment"></i> <span>${post.comments_count}</span>
                 </button>
+                ${!isAuthor ? `<button class="action-btn tip-btn"
+                        data-user-id="${post.user_id}" data-post-id="${post.id}"
+                        data-name="${escapeHtml(post.fullname)}">
+                    <i class="fas fa-hand-holding-heart"></i> <span>Поддержать</span>
+                </button>` : ''}
             </div>
             <div class="comments-section" id="comments-${post.id}">
                 ${post.comments.map(c => `
@@ -323,12 +410,22 @@ async function loadFeed() {
         postsList.appendChild(postDiv);
     }
     attachPostEvents();
+    // Рекламный слот: показывается только пользователям без Pro.
+    if (window.KablanMoney) window.KablanMoney.insertFeedAd(postsList);
 }
 
 function attachPostEvents() {
-    document.querySelectorAll('.like-btn').forEach(btn => {
-        btn.removeEventListener('click', likeHandler);
-        btn.addEventListener('click', likeHandler);
+    document.querySelectorAll('.reaction-chip').forEach(btn => {
+        btn.removeEventListener('click', reactionHandler);
+        btn.addEventListener('click', reactionHandler);
+    });
+    document.querySelectorAll('.reaction-add').forEach(btn => {
+        btn.removeEventListener('click', reactionAddHandler);
+        btn.addEventListener('click', reactionAddHandler);
+    });
+    document.querySelectorAll('.tag-chip').forEach(chip => {
+        chip.removeEventListener('click', tagChipHandler);
+        chip.addEventListener('click', tagChipHandler);
     });
     document.querySelectorAll('.comment-form').forEach(form => {
         form.removeEventListener('submit', commentHandler);
@@ -342,7 +439,285 @@ function attachPostEvents() {
         btn.removeEventListener('click', deletePostHandler);
         btn.addEventListener('click', deletePostHandler);
     });
+    document.querySelectorAll('.tip-btn').forEach(btn => {
+        btn.removeEventListener('click', tipHandler);
+        btn.addEventListener('click', tipHandler);
+    });
 }
+
+// --- Реакции ---
+function updateReactionBar(postId, data) {
+    const bar = document.querySelector(`.reaction-bar[data-post-id="${postId}"]`);
+    if (!bar) return;
+    bar.innerHTML = reactionBarInner({ id: postId, reactions: data.reactions, my_reaction: data.mine });
+    bar.querySelectorAll('.reaction-chip').forEach(btn => {
+        btn.removeEventListener('click', reactionHandler);
+        btn.addEventListener('click', reactionHandler);
+        btn.classList.add('pop');
+    });
+    bar.querySelectorAll('.reaction-add').forEach(btn => {
+        btn.removeEventListener('click', reactionAddHandler);
+        btn.addEventListener('click', reactionAddHandler);
+    });
+}
+
+async function sendReaction(postId, emoji) {
+    const res = await fetch(`/api/posts/${postId}/react`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emoji })
+    });
+    if (!res.ok) return;
+    updateReactionBar(postId, await res.json());
+}
+
+function reactionHandler(e) {
+    e.preventDefault();
+    const btn = e.currentTarget;
+    sendReaction(btn.dataset.post, btn.dataset.emoji);
+}
+
+function reactionAddHandler(e) {
+    e.preventDefault();
+    const btn = e.currentTarget;
+    closeReactionPopover();
+
+    const pop = document.createElement('div');
+    pop.className = 'reaction-popover';
+    pop.id = 'reactionPopover';
+    pop.innerHTML = REACTION_EMOJIS.map(emoji =>
+        `<button data-emoji="${emoji}" title="Поставить реакцию">${emoji}</button>`).join('');
+    document.body.appendChild(pop);
+
+    const rect = btn.getBoundingClientRect();
+    pop.style.left = Math.max(8, Math.min(rect.left + window.scrollX, window.innerWidth - 260)) + 'px';
+    pop.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+
+    pop.querySelectorAll('button').forEach(b => {
+        b.addEventListener('click', async ev => {
+            ev.stopPropagation();
+            await sendReaction(btn.dataset.post, b.dataset.emoji);
+            closeReactionPopover();
+        });
+    });
+    setTimeout(() => document.addEventListener('click', closeReactionPopover, { once: true }), 0);
+}
+
+function closeReactionPopover() {
+    const pop = document.getElementById('reactionPopover');
+    if (pop) pop.remove();
+}
+
+function tagChipHandler(e) {
+    e.preventDefault();
+    const tag = e.currentTarget.dataset.tag;
+    if (tag) setTagFilter(tag);
+}
+
+// --- Лента по хештегу ---
+function renderTagFilter() {
+    const host = document.getElementById('tagFilter');
+    if (!host) return;
+    if (!currentTag) { host.innerHTML = ''; return; }
+    host.innerHTML = `<div class="tag-filter">
+        <span><i class="fas fa-hashtag"></i> Лента по хештегу: ${escapeHtml(currentTag)}</span>
+        <button id="clearTag" title="Сбросить фильтр">×</button>
+    </div>`;
+    const clear = document.getElementById('clearTag');
+    if (clear) clear.addEventListener('click', () => setTagFilter(null));
+}
+
+function setTagFilter(tag) {
+    currentTag = tag || null;
+    renderTagFilter();
+    loadFeed();
+}
+
+// Донат автору поста: окно с выбором суммы, оплата — через биллинг.
+function tipHandler(e) {
+    const btn = e.currentTarget;
+    if (window.KablanMoney) {
+        window.KablanMoney.openTipModal(btn.dataset.userId, btn.dataset.postId, btn.dataset.name);
+    }
+}
+
+// --- Уведомления ---
+async function refreshNotifications() {
+    const res = await fetch('/api/notifications');
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const badge = document.getElementById('notifBadge');
+    if (badge) {
+        badge.textContent = data.unread > 9 ? '9+' : String(data.unread);
+        badge.classList.toggle('show', data.unread > 0);
+        badge.title = `Непрочитанных: ${data.unread}`;
+    }
+
+    const panel = document.getElementById('notifPanel');
+    if (!panel) return;
+    panel.innerHTML = `
+        <div class="notif-head">
+            <span>${data.items.length ? 'Уведомления' : ''}</span>
+            ${data.unread ? '<button id="markAllRead">Прочитать все</button>' : ''}
+        </div>
+        ${data.items.length ? data.items.map(n => `
+            <div class="notif-item ${n.is_read ? '' : 'unread'}" data-id="${n.id}">
+                <img src="${n.avatar || '/default-avatar.png'}" alt="">
+                <div>
+                    <div class="notif-text">${escapeHtml(n.text)}</div>
+                    ${n.post_content ? `<div class="notif-sub">${escapeHtml(n.post_content)}…</div>` : ''}
+                    <div class="notif-time">${formatDate(n.created_at)}</div>
+                </div>
+            </div>`).join('')
+            : '<div class="empty-state"><span class="emoji">🔔</span>Пока тихо. Поставьте реакции и напишите пост — уведомления появятся.</div>'}
+    `;
+
+    const markAll = document.getElementById('markAllRead');
+    if (markAll) {
+        markAll.addEventListener('click', async () => {
+            await fetch('/api/notifications/read', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            });
+            await refreshNotifications();
+        });
+    }
+    panel.querySelectorAll('.notif-item').forEach(item => {
+        item.addEventListener('click', async () => {
+            await fetch('/api/notifications/read', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: item.dataset.id })
+            });
+            await refreshNotifications();
+        });
+    });
+}
+
+function initNotifications() {
+    const bell = document.getElementById('notifBell');
+    const panel = document.getElementById('notifPanel');
+    if (!bell || !panel) return;
+    bell.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const willOpen = panel.style.display === 'none';
+        panel.style.display = willOpen ? 'block' : 'none';
+        if (willOpen) await refreshNotifications();
+    });
+    document.addEventListener('click', (e) => {
+        if (panel.style.display === 'none') return;
+        if (panel.contains(e.target) || bell.contains(e.target)) return;
+        panel.style.display = 'none';
+    });
+}
+
+// --- Кто онлайн ---
+async function loadPresence() {
+    const res = await fetch('/api/presence');
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const counter = document.getElementById('onlineCount');
+    if (counter) counter.textContent = `${data.count} из ${data.total}`;
+
+    const list = document.getElementById('onlineList');
+    if (!list) return;
+    list.innerHTML = data.online.length ? data.online.map(u => `
+        <div class="online-item">
+            <span class="avatar-wrap">
+                <img src="${u.avatar || '/default-avatar.png'}" alt="">
+                <span class="avatar-dot"></span>
+            </span>
+            <span>${escapeHtml(u.fullname)}</span>
+        </div>`).join('') : '<div class="empty-state">Пока никого</div>';
+}
+
+// --- Тренды по хештегам ---
+async function loadTrends() {
+    const res = await fetch('/api/trends');
+    if (!res.ok) return;
+    const tags = await res.json();
+    const host = document.getElementById('trendList');
+    if (!host) return;
+    if (!Array.isArray(tags) || !tags.length) {
+        host.innerHTML = '<div class="empty-state">Добавьте #хештег в пост — он попадёт в тренды</div>';
+        return;
+    }
+    host.innerHTML = tags.map((t, i) => `
+        <div class="trend-item" data-tag="${escapeHtml(t.tag)}">
+            <span class="trend-rank">${i + 1}</span>
+            <span class="trend-tag">#${escapeHtml(t.tag)}</span>
+            <span class="trend-count">${t.reactions || 0} реакций</span>
+        </div>`).join('');
+    host.querySelectorAll('.trend-item').forEach(item => {
+        item.addEventListener('click', () => setTagFilter(item.dataset.tag));
+    });
+}
+
+// --- Ачивки профиля ---
+async function loadAchievements() {
+    if (!currentUser) return;
+    const res = await fetch(`/api/users/${currentUser.id}/achievements`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const host = document.getElementById('achievements');
+    if (!host) return;
+    host.innerHTML = data.items.map(a =>
+        `<span class="ach-chip ${a.got ? '' : 'locked'}" title="${escapeHtml(a.title)}${a.got ? ' — получено' : ' — ещё нет'}">${a.emoji}</span>`
+    ).join('');
+}
+
+// --- Эмодзи-панель композера ---
+const COMPOSER_EMOJIS = ['😊', '😂', '🔥', '❤️', '👍', '🎉', '☕', '🌱', '🚀', '💡', '😮', '🙌', '📣', '✨', '🤝', '💬'];
+
+function initEmojiPicker() {
+    const btn = document.getElementById('emojiBtn');
+    const picker = document.getElementById('emojiPicker');
+    if (!btn || !picker) return;
+
+    picker.innerHTML = COMPOSER_EMOJIS.map(e =>
+        `<button type="button" data-emoji="${e}">${e}</button>`).join('');
+
+    btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        picker.style.display = picker.style.display === 'none' ? 'flex' : 'none';
+    });
+    picker.querySelectorAll('button').forEach(b => {
+        b.addEventListener('click', () => {
+            const start = postContent.selectionStart ?? postContent.value.length;
+            const end = postContent.selectionEnd ?? postContent.value.length;
+            postContent.value = postContent.value.slice(0, start) + b.dataset.emoji + postContent.value.slice(end);
+            postContent.focus();
+            postContent.selectionStart = postContent.selectionEnd = start + b.dataset.emoji.length;
+        });
+    });
+    document.addEventListener('click', (e) => {
+        if (picker.style.display === 'none') return;
+        if (picker.contains(e.target) || btn.contains(e.target)) return;
+        picker.style.display = 'none';
+    });
+}
+
+// --- Акцентный цвет интерфейса ---
+function initAccent() {
+    const saved = localStorage.getItem('accent') || 'indigo';
+    document.documentElement.dataset.accent = saved;
+    const dots = document.querySelectorAll('.accent-dot');
+    dots.forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.accent === saved);
+        dot.addEventListener('click', () => {
+            document.documentElement.dataset.accent = dot.dataset.accent;
+            localStorage.setItem('accent', dot.dataset.accent);
+            dots.forEach(d => d.classList.toggle('active', d === dot));
+        });
+    });
+}
+
+initAccent();
+initNotifications();
+initEmojiPicker();
 
 async function likeHandler(e) {
     const btn = e.currentTarget;

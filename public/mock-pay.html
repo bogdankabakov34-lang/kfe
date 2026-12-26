@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Оплата · KABLAN</title>
+    <link rel="stylesheet" href="/style.css">
+    <style>
+        .pay-wrap {
+            max-width: 460px; margin: 60px auto; padding: 0 20px;
+        }
+        .pay-card {
+            background: var(--card-bg, #fff); border-radius: 24px; padding: 28px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12);
+        }
+        .pay-card h2 { margin-bottom: 6px; color: var(--text-primary, #1a2c3e); }
+        .pay-sum { font-size: 2rem; font-weight: 700; margin: 14px 0; color: var(--text-primary, #1a2c3e); }
+        .pay-row { display: flex; justify-content: space-between; font-size: .9rem; color: var(--text-secondary, #5e7c97); margin: 6px 0; }
+        .pay-demo {
+            background: #fff4e5; border: 1px solid #ffcc80; color: #8a5a00;
+            border-radius: 16px; padding: 12px 14px; font-size: .85rem; margin-bottom: 18px;
+        }
+        .pay-btn-secondary { background: #eef2f7; color: #1e3c72; }
+        .pay-status { margin-top: 16px; font-size: .9rem; color: var(--text-secondary, #5e7c97); }
+    </style>
+</head>
+<body>
+<div class="pay-wrap">
+    <div class="pay-card">
+        <h2>Оплата в KABLAN</h2>
+        <div id="payDemo" class="pay-demo" style="display:none;">
+            <b>Демо-режим.</b> Реальные деньги не списываются, платёж эмулируется
+            сервером. Как подключить настоящий эквайринг — см. MONETIZATION.md.
+        </div>
+        <div id="payBody">
+            <div class="pay-status">Загружаем платёж…</div>
+        </div>
+    </div>
+</div>
+<script>
+    const params = new URLSearchParams(location.search);
+    const paymentId = params.get('payment');
+
+    function money(cents) {
+        return (cents / 100).toLocaleString('ru-RU', { minimumFractionDigits: 0 }) + ' ₽';
+    }
+
+    async function loadPayment() {
+        const res = await fetch(`/api/billing/payments/${paymentId}`);
+        if (!res.ok) throw new Error('Платёж не найден');
+        return res.json();
+    }
+
+    async function render() {
+        const body = document.getElementById('payBody');
+        if (!paymentId) {
+            body.innerHTML = '<div class="pay-status">Не указан платёж.</div>';
+            return;
+        }
+        const payment = await loadPayment();
+        const config = await (await fetch('/api/billing/config')).json();
+        document.getElementById('payDemo').style.display = config.mock ? 'block' : 'none';
+
+        if (payment.status === 'succeeded') {
+            body.innerHTML = `<div class="pay-status">Платёж уже оплачен.</div>
+                <button class="btn-primary" onclick="back()">Вернуться в сеть</button>`;
+            return;
+        }
+        if (payment.status === 'canceled') {
+            body.innerHTML = `<div class="pay-status">Платёж отменён.</div>
+                <button class="pay-btn-secondary" onclick="back()">Вернуться в сеть</button>`;
+            return;
+        }
+
+        body.innerHTML = `
+            <div class="pay-row"><span>Назначение</span><span>${payment.kind === 'pro' ? 'Подписка Pro'
+                : payment.kind === 'ads' ? 'Реклама' : 'Донат автору'}</span></div>
+            <div class="pay-sum">${money(payment.amount)}</div>
+            <div class="pay-row"><span>Платёж №</span><span>${payment.id}</span></div>
+            ${config.mock
+                ? `<button class="btn-primary" id="confirmBtn">Оплатить (тест)</button>
+                   <button class="pay-btn-secondary" id="cancelBtn">Отменить</button>`
+                : `<a class="btn-primary" style="display:block;text-align:center;text-decoration:none;padding:12px;border-radius:30px;"
+                        href="${payment.confirmationUrl || '#'}">Перейти к оплате</a>`}
+            <div class="pay-status" id="payStatus"></div>
+        `;
+
+        const confirmBtn = document.getElementById('confirmBtn');
+        if (confirmBtn) {
+            confirmBtn.addEventListener('click', async () => {
+                document.getElementById('payStatus').textContent = 'Проводим платёж…';
+                const res = await fetch(`/api/billing/mock/confirm/${paymentId}`, { method: 'POST' });
+                if (res.ok) back();
+                else document.getElementById('payStatus').textContent = 'Не удалось провести платёж';
+            });
+        }
+        const cancelBtn = document.getElementById('cancelBtn');
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', async () => {
+                await fetch(`/api/billing/mock/cancel/${paymentId}`, { method: 'POST' });
+                back();
+            });
+        }
+    }
+
+    function back() {
+        location.href = `/?paid=${paymentId}`;
+    }
+
+    render().catch(err => {
+        document.getElementById('payBody').innerHTML =
+            `<div class="pay-status">Ошибка: ${err.message}</div>`;
+    });
+</script>
+</body>
+</html>
