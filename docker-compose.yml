@@ -1,0 +1,24 @@
+services:
+  kablan:
+    build: .
+    container_name: kablan
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DB_PATH: /data/database.sqlite
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      SESSION_SECRET: ${SESSION_SECRET:-please-change-me}
+      # За HTTPS-прокси включите защищённые cookie
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-mock}
+      YOOKASSA_SHOP_ID: ${YOOKASSA_SHOP_ID:-}
+      YOOKASSA_SECRET_KEY: ${YOOKASSA_SECRET_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+    volumes:
+      # Без этого тома база и все платежи исчезнут при пересборке
+      - kablan-data:/data
+
+volumes:
+  kablan-data:

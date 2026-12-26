@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+
+jobs:
+  test:
+    name: Проверки и тесты
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      - name: Синтаксис сервера и клиента
+        run: |
+          node --check server.js
+          node --check lib/billing.js
+          node --check lib/monetization.js
+          node --check lib/social.js
+          node --check public/app.js
+          node --check public/money.js
+
+      - name: Сквозной тест монетизации и социальных механик
+        run: npm run smoke

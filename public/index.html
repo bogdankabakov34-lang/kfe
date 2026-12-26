@@ -39,8 +39,20 @@
         <div class="app-header">
             <div class="logo">KABLAN</div>
             <div class="header-actions">
+                <div class="accent-picker" id="accentPicker" title="Цвет интерфейса">
+                    <button class="accent-dot active" data-accent="indigo" title="Индиго"></button>
+                    <button class="accent-dot" data-accent="violet" title="Фиолетовый"></button>
+                    <button class="accent-dot" data-accent="emerald" title="Изумрудный"></button>
+                    <button class="accent-dot" data-accent="amber" title="Янтарный"></button>
+                    <button class="accent-dot" data-accent="rose" title="Розовый"></button>
+                </div>
+                <button id="notifBell" class="notif-bell" title="Уведомления">
+                    <i class="fas fa-bell"></i>
+                    <span id="notifBadge" class="notif-badge">0</span>
+                </button>
                 <button id="themeToggle" class="theme-btn"><i class="fas fa-moon"></i></button>
                 <div class="user-info">
+                    <span id="proBadge" class="mon-pro-badge" style="display:none;" title="Подписка Pro активна">PRO</span>
                     <span id="userFullname"></span>
                     <img id="userAvatarSmall" class="avatar-small" style="cursor:pointer;" title="Редактировать профиль">
                     <button id="logoutBtn" class="logout-btn"><i class="fas fa-sign-out-alt"></i> Выйти</button>
@@ -60,6 +72,7 @@
                         <div><strong id="followingCount">0</strong> подписок</div>
                     </div>
                     <button id="editProfileBtn" class="edit-profile-btn"><i class="fas fa-edit"></i> Редактировать</button>
+                    <div class="ach-row" id="achievements"></div>
                 </div>
                 <div class="card" style="margin-top: 20px;">
                     <h4><i class="fas fa-search"></i> Найти друзей</h4>
@@ -74,6 +87,7 @@
                     <button class="tab-btn active" data-tab="feed">Лента</button>
                     <button class="tab-btn" data-tab="communities">Сообщества</button>
                     <button class="tab-btn" data-tab="messages">Сообщения</button>
+                    <button class="tab-btn" data-tab="money"><i class="fas fa-coins"></i> Монетизация</button>
                 </div>
 
                 <!-- Лента -->
@@ -85,8 +99,14 @@
                             <button type="button" id="attachMediaBtn" class="btn-secondary"><i class="fas fa-paperclip"></i> Прикрепить фото/видео</button>
                             <div id="mediaPreview" style="margin-top: 8px;"></div>
                         </div>
-                        <button id="publishPostBtn" class="btn-primary"><i class="fas fa-paper-plane"></i> Опубликовать</button>
+                        <div class="composer-actions">
+                            <button type="button" id="emojiBtn" class="emoji-btn" title="Эмодзи">😊</button>
+                            <span class="composer-hint">**жирный** · *курсив* · `код` · #хештег</span>
+                            <button id="publishPostBtn" class="btn-primary"><i class="fas fa-paper-plane"></i> Опубликовать</button>
+                        </div>
+                        <div id="emojiPicker" class="emoji-picker" style="display:none;"></div>
                     </div>
+                    <div id="tagFilter"></div>
                     <div id="postsList"></div>
                 </div>
 
@@ -135,10 +155,24 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- Монетизация -->
+                <div id="moneyView" style="display:none;">
+                    <div id="moneyContent"></div>
+                </div>
             </main>
 
             <!-- Правая панель -->
             <aside class="right-sidebar">
+                <div class="card">
+                    <h4><i class="fas fa-signal"></i> Сейчас на сайте
+                        <span class="presence-pill" id="onlineCount" style="margin-left:auto;">0</span></h4>
+                    <div id="onlineList"></div>
+                </div>
+                <div class="card">
+                    <h4><i class="fas fa-hashtag"></i> Тренды недели</h4>
+                    <div id="trendList"></div>
+                </div>
                 <div class="card">
                     <h4><i class="fas fa-comment-dots"></i> Личные сообщения</h4>
                     <div id="quickDialogs" style="max-height: 200px; overflow-y: auto;"></div>
@@ -151,6 +185,7 @@
                     <h4><i class="fas fa-fire"></i> Популярное (за неделю)</h4>
                     <div id="trendingPosts"></div>
                 </div>
+                <div id="sidebarAd"></div>
             </aside>
         </div>
     </div>
@@ -172,6 +207,10 @@
     </div>
 </div>
 
+<!-- Панель уведомлений -->
+<div id="notifPanel" class="notif-panel" style="display:none;"></div>
+
 <script src="/app.js"></script>
+<script src="/money.js"></script>
 </body>
 </html>
